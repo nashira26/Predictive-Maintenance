@@ -1,0 +1,156 @@
+{
+  "model_version": "20261211-lightgbm-engineered",
+  "model": "lightgbm",
+  "features": "engineered",
+  "numeric_features": [
+    "air_temp_k",
+    "process_temp_k",
+    "rotational_speed_rpm",
+    "torque_nm",
+    "tool_wear_min",
+    "temp_diff_k",
+    "power_w",
+    "strain_nm_min"
+  ],
+  "categorical_features": [
+    "type"
+  ],
+  "threshold": 0.6166,
+  "threshold_rule": "max F2 on out-of-fold training predictions",
+  "training_ranges": {
+    "air_temp_k": [
+      295.3,
+      304.5
+    ],
+    "process_temp_k": [
+      305.7,
+      313.8
+    ],
+    "rotational_speed_rpm": [
+      1168.0,
+      2886.0
+    ],
+    "torque_nm": [
+      3.8,
+      76.6
+    ],
+    "tool_wear_min": [
+      0.0,
+      253.0
+    ],
+    "temp_diff_k": [
+      7.599999999999966,
+      12.100000000000023
+    ],
+    "power_w": [
+      1148.4406104462846,
+      10469.923004765633
+    ],
+    "strain_nm_min": [
+      0.0,
+      16497.0
+    ]
+  },
+  "cv": [
+    {
+      "model": "logistic_regression",
+      "features": "raw",
+      "pr_auc_mean": 0.4408966006313418,
+      "pr_auc_std": 0.02989669027738404,
+      "roc_auc_mean": 0.8965254522136423,
+      "roc_auc_std": 0.015585762289402852
+    },
+    {
+      "model": "xgboost",
+      "features": "raw",
+      "pr_auc_mean": 0.7498067647351917,
+      "pr_auc_std": 0.03582583618056782,
+      "roc_auc_mean": 0.9711883211640556,
+      "roc_auc_std": 0.010635778398645934
+    },
+    {
+      "model": "lightgbm",
+      "features": "raw",
+      "pr_auc_mean": 0.7689653243140667,
+      "pr_auc_std": 0.03945975994081905,
+      "roc_auc_mean": 0.9701876082993405,
+      "roc_auc_std": 0.012001047748845358
+    },
+    {
+      "model": "logistic_regression",
+      "features": "engineered",
+      "pr_auc_mean": 0.4586273508473829,
+      "pr_auc_std": 0.04171882769556156,
+      "roc_auc_mean": 0.9233202383929221,
+      "roc_auc_std": 0.013190419049585799
+    },
+    {
+      "model": "xgboost",
+      "features": "engineered",
+      "pr_auc_mean": 0.8645802436144138,
+      "pr_auc_std": 0.03220420311057629,
+      "roc_auc_mean": 0.9778757628661043,
+      "roc_auc_std": 0.011400371425012896
+    },
+    {
+      "model": "lightgbm",
+      "features": "engineered",
+      "pr_auc_mean": 0.862271007114684,
+      "pr_auc_std": 0.028067278803083098,
+      "roc_auc_mean": 0.9766805798135506,
+      "roc_auc_std": 0.010516983068301615,
+      "selected_by": "fixed with --model/--features"
+    }
+  ],
+  "test_metrics": {
+    "pr_auc": 0.9041412295648432,
+    "roc_auc": 0.9849211423699915,
+    "threshold": 0.6166,
+    "precision": 0.9193548387096774,
+    "recall": 0.8382352941176471,
+    "f1": 0.8769230769230769,
+    "f2": 0.8532934131736527,
+    "tp": 57,
+    "fp": 5,
+    "fn": 11,
+    "tn": 1927,
+    "accuracy": 0.992,
+    "by_failure_type": {
+      "twf": {
+        "failures": 10,
+        "caught": 2
+      },
+      "hdf": {
+        "failures": 29,
+        "caught": 29
+      },
+      "pwf": {
+        "failures": 13,
+        "caught": 12
+      },
+      "osf": {
+        "failures": 16,
+        "caught": 16
+      },
+      "none": {
+        "failures": 2,
+        "caught": 0
+      }
+    }
+  },
+  "baseline_always_no_failure": {
+    "accuracy": 0.966,
+    "recall": 0.0,
+    "pr_auc": 0.034
+  },
+  "data_rows": 10000,
+  "data_failures": 339,
+  "data_failure_rate": 0.0339,
+  "test_rows": 2000,
+  "seed": 42,
+  "folds": 5,
+  "fast": false,
+  "trained_at": "2026-12-11T14:42:00.061395+00:00",
+  "package_version": "0.1.0",
+  "python": "3.12.13"
+}
