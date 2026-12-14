@@ -1,6 +1,6 @@
 # Predictive Maintenance: machine-failure prediction service
 
-An end-to-end ML deployment project: a classifier that predicts machine failure from milling-machine readings, served as a validated REST API that logs every prediction to PostgreSQL for monitoring, packaged with Docker and deployed on Render as a Docker web service, with the prediction log in Neon PostgreSQL.
+An end-to-end ML deployment project: a classifier that predicts machine failure from milling-machine readings, served as a validated REST API that logs every prediction to PostgreSQL for monitoring, packaged with Docker and deployed twice from the same image: on Render (free tier) and on Google Cloud Run (Toronto). Both deployments log to the same Neon PostgreSQL database.
 
 It is a learning project on a public synthetic benchmark, not a production MLOps system.
 
@@ -51,7 +51,7 @@ Trained on the real AI4I 2020 file (10,000 rows, 339 failures, 3.39%). 20% (2,00
 - The test set has only 68 failures, so these numbers carry real uncertainty (one more or fewer missed failure moves recall by about 1.5 points).
 - SHAP shows high tool wear, low rotational speed, high torque and a small temperature difference pushing predictions towards failure, consistent with how the failure types are defined.
 
-**Service:** load-test figures for the deployed service are in [Deployed results](#deployed-results).
+**Service:** load-test figures for both deployments are in [Live deployments](#live-deployments).
 
 Full tables: [`reports/results.md`](reports/results.md) · exploration: [`reports/eda.md`](reports/eda.md) · SHAP plot: [`reports/shap_summary.png`](reports/shap_summary.png)
 
@@ -68,15 +68,16 @@ flowchart LR
     CV -.-> ML[(MLflow)]
     E -.-> ML
   end
-  subgraph Serving [Serving, Render Docker web service]
+  subgraph Serving [Serving: same Docker image on Render and on Cloud Run]
     C[Client] -->|POST /predict| A[FastAPI: validate input]
     A --> P[Model: probability + decision]
     P --> C
     A -.-> L[JSON request logs to stdout]
   end
-  P -.->|queue, batched writes| PG[(Neon PostgreSQL prediction log)]
+  P -.->|queue, batched writes| PG[(Neon PostgreSQL prediction log, shared)]
   M --> P
-  ENV[Render environment variable: DATABASE_URL] --> A
+  ENV1[Render: DATABASE_URL environment variable] --> A
+  ENV2[Cloud Run: DATABASE_URL from Secret Manager] --> A
 ```
 
 **Training** (`pm/`)
@@ -127,18 +128,36 @@ Tests use a small generated frame with the AI4I columns (`tests/conftest.py`), s
 
 CI (`.github/workflows/ci.yml`) runs the tests on every push, then builds the Docker image and smoke-tests `/health` and `/predict` in the running container.
 
+## Live deployments
+
+The same image runs in two places, and both log to the same Neon database:
+
+- **Render** (free tier): https://predictive-maintenance-xyr4.onrender.com ([`/docs`](https://predictive-maintenance-xyr4.onrender.com/docs) · [`/health`](https://predictive-maintenance-xyr4.onrender.com/health))
+- **Google Cloud Run** (northamerica-northeast2, Toronto; 1 vCPU, 1 GiB): https://pm-api-285367623589.northamerica-northeast2.run.app ([`/docs`](https://pm-api-285367623589.northamerica-northeast2.run.app/docs) · [`/health`](https://pm-api-285367623589.northamerica-northeast2.run.app/health))
+
+Same load test on both, 2026-12-14, from a laptop in Toronto (`scripts/load_test.py`, 500 requests, 5 concurrent, about 5% deliberately invalid):
+
+| Measure | Render (free tier) | Cloud Run (Toronto) |
+| --- | --- | --- |
+| End-to-end latency p50 / p95 | 404.9 / 601.0 ms | 68.7 / 86.3 ms |
+| Model-only latency p50 / p95 (prediction log) | 106.77 / 298.89 ms | 15.46 / 35.17 ms |
+| Errors | 0 of 500 | 0 of 500 |
+| Rows logged / dropped | 480 / 0 | 480 / 0 |
+
+Model-only latency excludes the network and is about 7 times lower on Cloud Run, which points to CPU: Render's free tier gives a small CPU share, while the Cloud Run service has a full vCPU. The rest of the end-to-end gap is network distance: Cloud Run runs in Toronto, close to the test laptop, and the Render service is farther away. In each run the 480 logged rows are the 479 successful timed requests plus the script's one warm-up prediction; since both services share one table, runs are separated by time window.
+
+Full results: [`reports/deployed_render.md`](reports/deployed_render.md) · [`reports/deployed_cloudrun.md`](reports/deployed_cloudrun.md)
+
 ## Deploy to Render
 
-The live service runs on Render's free tier, built from the repo's `Dockerfile`. The model is trained locally and copied into the image (`models/` is committed).
+One live service runs on Render's free tier, built from the repo's `Dockerfile`. The model is trained locally and copied into the image (`models/` is committed).
 
 1. **Database.** Create a Postgres database, for example a free [Neon](https://neon.tech) project, and copy its connection string. The API creates the `predictions` table on startup.
 2. **Web service.** In Render, create a new Web Service from the GitHub repo with the Docker runtime (Render builds the root `Dockerfile`) and the Free instance type.
 3. **Environment.** Add `DATABASE_URL` as an environment variable in the Render dashboard. It is never written into the repo or the image.
 4. **Health check.** Set the health check path to `/health`.
 
-### Deployed results
-
-Live service: https://predictive-maintenance-xyr4.onrender.com ([`/docs`](https://predictive-maintenance-xyr4.onrender.com/docs) · [`/health`](https://predictive-maintenance-xyr4.onrender.com/health))
+### Render results
 
 Measured on 2026-12-14 (load test started 15:17:53 UTC, after the logging fix) with `python scripts/load_test.py --url https://predictive-maintenance-xyr4.onrender.com --requests 500` (5 concurrent, about 5% deliberately invalid):
 
@@ -160,9 +179,9 @@ Request latency is measured from a laptop in Toronto, so it includes the network
 
 Screenshots: the model-only latency query in Neon, [`reports/monitoring.png`](reports/monitoring.png); Render's network metrics (outbound bandwidth), [`reports/render_metrics.png`](reports/render_metrics.png). Both runs in full: [`reports/deployed_render.md`](reports/deployed_render.md).
 
-## Deploy to Google Cloud Run (planned second deployment)
+## Deploy to Google Cloud Run
 
-Not deployed yet. The model is trained locally and copied into the image (`models/` is committed). The database connection string is stored in Secret Manager and read only by the service's own service account.
+The second live service runs on Cloud Run in northamerica-northeast2 (Toronto), from the same image. The model is trained locally and copied into the image (`models/` is committed). The database connection string is stored in Secret Manager and read only by the service's own service account.
 
 1. **Database.** Create a Postgres database and copy its connection string, for example a free [Neon](https://neon.tech) or [Supabase](https://supabase.com) project (Cloud SQL also works but is billed hourly). The API creates the `predictions` table on startup.
 
@@ -214,6 +233,24 @@ python scripts/load_test.py --url $URL --requests 500 --concurrency 5
 
 Then run `sql/monitoring.sql` against the database, and check Cloud Run's Metrics tab (request count, latency, error rate) and Logs tab (the JSON request lines).
 
+### Cloud Run results
+
+Measured on 2026-12-14 (load test started 16:58:43 UTC) with `python scripts/load_test.py --url https://pm-api-285367623589.northamerica-northeast2.run.app --requests 500` (5 concurrent, about 5% deliberately invalid), from a laptop in Toronto:
+
+| Measure | Value |
+| --- | --- |
+| Requests | 500 |
+| Errors | 0 (0.00%) |
+| Invalid inputs rejected with 422 | 21 |
+| Request latency p50 | 68.7 ms |
+| Request latency p95 | 86.3 ms |
+| Request latency max | 130.1 ms |
+| Model-only latency p50 / p95 (prediction log, 480 rows) | 15.46 ms / 35.17 ms |
+| Prediction log rows written / dropped | 480 / 0 |
+| Cold start | not measured |
+
+Screenshot: Cloud Run metrics during the test, [`reports/cloudrun_metrics.png`](reports/cloudrun_metrics.png). Full output: [`reports/deployed_cloudrun.md`](reports/deployed_cloudrun.md).
+
 ## Design decisions
 
 **Metrics: PR-AUC, recall and precision, not accuracy.** Only 3.4% of rows are failures, so a model that always predicts "no failure" is 96.6% accurate and catches nothing. Models are compared on PR-AUC and judged on recall and precision for the failure class. The cost is that these numbers are noisier than accuracy, because they rest on few positive cases (68 in the test set).
@@ -235,6 +272,7 @@ Then run `sql/monitoring.sql` against the database, and check Cloud Run's Metric
 - Synthetic benchmark data with independent rows; real predictive maintenance works on time series per machine (trends, remaining useful life).
 - One model version at a time; no automated retraining, drift alerts or A/B rollout.
 - The prediction log stores inputs and outputs only; there are no ground-truth outcomes to measure live accuracy.
+- After an idle period, the first `/health` check once reported the database as "error" while predictions and logging were unaffected; the likely cause is a stale pooled connection after Neon's idle suspend. Not yet fixed: the planned fix is connection checks before use and logging the failure reason.
 
 ## Project structure
 
