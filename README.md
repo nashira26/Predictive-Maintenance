@@ -1,6 +1,6 @@
 # Predictive Maintenance: machine-failure prediction service
 
-An end-to-end ML deployment project: a classifier that predicts machine failure from milling-machine readings, served as a validated REST API that logs every prediction to PostgreSQL for monitoring, packaged with Docker and deployed to Google Cloud Run.
+An end-to-end ML deployment project: a classifier that predicts machine failure from milling-machine readings, served as a validated REST API that logs every prediction to PostgreSQL for monitoring, packaged with Docker and deployed on Render as a Docker web service, with the prediction log in Neon PostgreSQL.
 
 It is a learning project on a public synthetic benchmark, not a production MLOps system.
 
@@ -29,7 +29,7 @@ Trained on the real AI4I 2020 file (10,000 rows, 339 failures, 3.39%). 20% (2,00
 | Model | Raw features | + engineered features |
 | --- | --- | --- |
 | Logistic regression | 0.441 ± 0.030 | 0.459 ± 0.042 |
-| XGBoost | 0.757 ± 0.030 | 0.862 ± 0.036 |
+| XGBoost | 0.750 ± 0.036 | 0.865 ± 0.032 |
 | LightGBM | 0.769 ± 0.039 | **0.862 ± 0.028** (selected) |
 
 **Test set** (LightGBM with engineered features, threshold 0.617 chosen on training data):
@@ -45,13 +45,13 @@ Trained on the real AI4I 2020 file (10,000 rows, 339 failures, 3.39%). 20% (2,00
 **What the results say**
 
 - Tree models beat logistic regression by a wide margin: failures depend on combinations of conditions (for example low speed together with a small temperature gap), which trees capture and a linear model doesn't.
-- XGBoost and LightGBM are effectively tied; LightGBM was selected by the rule (highest mean PR-AUC), not because it is clearly better.
+- XGBoost and LightGBM are effectively tied (0.865 vs 0.862 mean PR-AUC, well within one standard deviation); LightGBM is fixed with `--model lightgbm` for reproducibility (see [Design decisions](#design-decisions)), not because it is clearly better.
 - The engineered features (temperature difference, power, tool strain) add about 0.10 PR-AUC. Part of that gain comes from how this synthetic dataset was generated: its failure rules are defined on very similar quantities, so real data would likely show a smaller gain.
 - **Which failures are missed** (failure-type flags used for this analysis only, never as inputs): heat dissipation 29 of 29 caught, overstrain 16 of 16, power 12 of 13, but tool wear only 2 of 10, and 0 of the 2 failures with no recorded type. According to the dataset description, tool wear failures happen at a random point between 200 and 240 minutes of tool wear, so a single snapshot of readings can say "the tool is in the risky range" but not "it fails now". Catching those would need time-series data or a maintenance rule (replace tools before 200 minutes) rather than a better classifier.
 - The test set has only 68 failures, so these numbers carry real uncertainty (one more or fewer missed failure moves recall by about 1.5 points).
 - SHAP shows high tool wear, low rotational speed, high torque and a small temperature difference pushing predictions towards failure, consistent with how the failure types are defined.
 
-**Service** (local run with uvicorn and a Postgres log, 500 requests, 5 concurrent, about 5% deliberately invalid): 0 errors, all invalid inputs rejected with 422, request latency p50 49 ms and p95 65 ms. Cloud Run figures go in the next section after deployment.
+**Service:** load-test figures for the deployed service are in [Deployed results](#deployed-results).
 
 Full tables: [`reports/results.md`](reports/results.md) · exploration: [`reports/eda.md`](reports/eda.md) · SHAP plot: [`reports/shap_summary.png`](reports/shap_summary.png)
 
@@ -68,15 +68,15 @@ flowchart LR
     CV -.-> ML[(MLflow)]
     E -.-> ML
   end
-  subgraph Serving [Serving, Cloud Run]
+  subgraph Serving [Serving, Render Docker web service]
     C[Client] -->|POST /predict| A[FastAPI: validate input]
     A --> P[Model: probability + decision]
     P --> C
-    P -.->|background write| PG[(PostgreSQL prediction log)]
-    A -.-> L[JSON logs to Cloud Logging]
+    A -.-> L[JSON request logs to stdout]
   end
+  P -.->|queue, batched writes| PG[(Neon PostgreSQL prediction log)]
   M --> P
-  SM[Secret Manager: DATABASE_URL] --> A
+  ENV[Render environment variable: DATABASE_URL] --> A
 ```
 
 **Training** (`pm/`)
@@ -86,8 +86,9 @@ flowchart LR
 
 **Serving** (`app/`)
 - `POST /predict`: Pydantic validation (product type, ranges, process temperature not below air temperature, no unknown fields); returns the failure probability, the decision at the saved threshold, the model version and any inputs outside the training range.
-- `GET /health`: model loaded and version, database status. Returns 503 if the model isn't loaded.
-- Every request is logged as one JSON line (request ID, path, status, latency). Every prediction is written to PostgreSQL after the response is sent, so the database never slows a prediction down, and a database failure never fails a request.
+- `GET /health`: model loaded and version, database status, and prediction-log counters (`rows_written`, `rows_dropped`, `queue_size` since startup). Returns 503 if the model isn't loaded.
+- Every request is logged as one JSON line (request ID, path, status, latency).
+- Every prediction is logged to PostgreSQL in batches (`app/db.py`). The request only puts the row on a bounded in-memory queue (10,000 rows); one writer thread inserts up to 100 rows at a time, or whatever has arrived after 1 s, with a single `executemany` in one transaction. A failed batch is retried once, then logged and counted as dropped; a full queue drops the row and counts it. On shutdown the queue is written out before the service stops. The database never slows a prediction down, and a database failure never fails a request.
 - `sql/monitoring.sql`: requests per hour, p50/p95 latency, flagged-failure rate by model version, daily input averages (drift check), highest-risk requests.
 
 ## Run it locally
@@ -126,9 +127,40 @@ Tests use a small generated frame with the AI4I columns (`tests/conftest.py`), s
 
 CI (`.github/workflows/ci.yml`) runs the tests on every push, then builds the Docker image and smoke-tests `/health` and `/predict` in the running container.
 
-## Deploy to Google Cloud Run
+## Deploy to Render
 
-The model is trained locally and copied into the image (`models/` is committed). The database connection string is stored in Secret Manager and read only by the service's own service account.
+The live service runs on Render's free tier, built from the repo's `Dockerfile`. The model is trained locally and copied into the image (`models/` is committed).
+
+1. **Database.** Create a Postgres database, for example a free [Neon](https://neon.tech) project, and copy its connection string. The API creates the `predictions` table on startup.
+2. **Web service.** In Render, create a new Web Service from the GitHub repo with the Docker runtime (Render builds the root `Dockerfile`) and the Free instance type.
+3. **Environment.** Add `DATABASE_URL` as an environment variable in the Render dashboard. It is never written into the repo or the image.
+4. **Health check.** Set the health check path to `/health`.
+
+### Deployed results
+
+Live service: https://predictive-maintenance-xyr4.onrender.com ([`/docs`](https://predictive-maintenance-xyr4.onrender.com/docs) · [`/health`](https://predictive-maintenance-xyr4.onrender.com/health))
+
+Measured on 2026-12-14 with `python scripts/load_test.py --url https://predictive-maintenance-xyr4.onrender.com --requests 500` (5 concurrent, about 5% deliberately invalid):
+
+| Measure | Value |
+| --- | --- |
+| Requests | 500 |
+| Errors | 0 (0.00%) |
+| Invalid inputs rejected with 422 | 21 |
+| Request latency p50 | 496 ms |
+| Request latency p95 | 704 ms |
+| Request latency max | 1192 ms |
+| Cold start (first `GET /health` after 20+ min idle) | 47.5 s |
+
+These are measured from a laptop in Toronto, so they include the network round trip, on Render's free tier (a small CPU share). The free tier sleeps after 15 minutes idle, so the first request after that takes about 45-50 s.
+
+Model-only latency (from the prediction log, `sql/monitoring.sql` query 2): **TODO: add p50 / p95 ms.**
+
+Screenshots: monitoring queries in [`reports/monitoring.png`](reports/monitoring.png), Render metrics in [`reports/render_metrics.png`](reports/render_metrics.png). Full output: [`reports/deployed_render.md`](reports/deployed_render.md).
+
+## Deploy to Google Cloud Run (planned second deployment)
+
+Not deployed yet. The model is trained locally and copied into the image (`models/` is committed). The database connection string is stored in Secret Manager and read only by the service's own service account.
 
 1. **Database.** Create a Postgres database and copy its connection string, for example a free [Neon](https://neon.tech) or [Supabase](https://supabase.com) project (Cloud SQL also works but is billed hourly). The API creates the `predictions` table on startup.
 
@@ -180,9 +212,21 @@ python scripts/load_test.py --url $URL --requests 500 --concurrency 5
 
 Then run `sql/monitoring.sql` against the database, and check Cloud Run's Metrics tab (request count, latency, error rate) and Logs tab (the JSON request lines).
 
-### Deployed results
+## Design decisions
 
-_Fill in after deploying: the service URL, the `load_test.py` output against Cloud Run (p50/p95 latency, error rate), a cold-start time, and a screenshot of the monitoring queries or Cloud Run metrics in `reports/`._
+**Metrics: PR-AUC, recall and precision, not accuracy.** Only 3.4% of rows are failures, so a model that always predicts "no failure" is 96.6% accurate and catches nothing. Models are compared on PR-AUC and judged on recall and precision for the failure class. The cost is that these numbers are noisier than accuracy, because they rest on few positive cases (68 in the test set).
+
+**Failure-type columns excluded.** The five failure-type columns (TWF, HDF, PWF, OSF, RNF) are only known after a failure and almost define the label, so using them would leak the answer. They are dropped from the inputs, and a test checks this. They are kept only to analyse which kinds of failure the model misses.
+
+**F2 threshold on out-of-fold predictions.** A missed failure costs more than a false alarm, so the decision threshold maximises F2, which weights recall twice as much as precision. It is chosen on out-of-fold predictions from the training data (0.617), never on the test set. The trade-off is more false alarms than a threshold tuned for F1 or precision would give.
+
+**LightGBM fixed with `--model`.** LightGBM and XGBoost tie in cross-validation (0.862 vs 0.865 PR-AUC, within one standard deviation), and the automatic pick flipped between Windows and Linux runs. The model is therefore fixed with `--model lightgbm` so training is reproducible; this was decided from the CV results alone, without looking at test results. The cost is that the choice is a convention, not evidence that LightGBM is better.
+
+**Prediction logging off the request path, in batches.** The first version wrote each prediction with its own `INSERT` in a background task, from a pool of 4 connections with a 2 s wait. In the Render load test 479 predictions succeeded but only 411 rows reached Neon: 68 rows (about 14%) were lost, and the Render logs showed `prediction log write failed: couldn't get a connection after 2.00 sec`. Now a request only queues its row, and one writer thread inserts batches of up to 100 rows (or every 1 s) in a single transaction, so it needs one connection instead of one per prediction. The trade-off is that rows are still lost if the queue fills (10,000 rows), a batch fails twice, or the instance is killed before the queue is flushed; these losses are counted in `rows_dropped` on `GET /health` rather than hidden, and the client is not told.
+
+**Render free tier.** It was chosen because it needs no payment card. The cost is cold starts (about 47 s after 15 minutes idle) and a small CPU share, which shows in the deployed latency.
+
+**Tool-wear failures are mostly missed.** Only 2 of 10 tool-wear failures in the test set are caught. In this dataset they occur at a random point between 200 and 240 minutes of tool wear, so a single reading can show the tool is in the risky range but not when it will fail. Catching them would need time-series data or a maintenance rule (replace tools before 200 minutes), not a better classifier.
 
 ## Limitations
 

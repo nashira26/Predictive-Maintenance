@@ -15,7 +15,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request
 
 from app.db import PredictionLogger
 from app.logging_setup import configure
@@ -40,9 +40,9 @@ def create_app(model_service: ModelService | None = None, prediction_logger: Pre
             except Exception as exc:
                 log.error("could not load model from %s: %s", model_dir, exc)
         app.state.db = prediction_logger or PredictionLogger(os.environ.get("DATABASE_URL"))
-        app.state.db.open()
+        app.state.db.open()  # starts the prediction log writer when DATABASE_URL is set
         yield
-        app.state.db.close()
+        app.state.db.close()  # writes any queued rows, then stops the writer
 
     app = FastAPI(
         title="Predictive maintenance API",
@@ -78,13 +78,14 @@ def create_app(model_service: ModelService | None = None, prediction_logger: Pre
             status="ok" if model else "unavailable",
             model_version=model.version if model else None,
             database=request.app.state.db.health(),
+            **request.app.state.db.stats(),
         )
         if model is None:
             raise HTTPException(status_code=503, detail=body.model_dump())
         return body
 
     @app.post("/predict", response_model=PredictResponse)
-    def predict(req: PredictRequest, request: Request, background: BackgroundTasks):
+    def predict(req: PredictRequest, request: Request):
         model: ModelService | None = request.app.state.model
         if model is None:
             raise HTTPException(status_code=503, detail="model not loaded")
@@ -94,9 +95,9 @@ def create_app(model_service: ModelService | None = None, prediction_logger: Pre
         flagged = model.out_of_range(req)
         latency_ms = round((time.perf_counter() - start) * 1000, 2)
         request_id = request.state.request_id
-        # Written after the response is sent, so the database never slows a prediction down.
-        background.add_task(
-            request.app.state.db.log_prediction,
+        # Only queues the row; a writer thread inserts in batches, so the database never
+        # slows a prediction down or fails it.
+        request.app.state.db.log_prediction(
             request_id,
             model.version,
             req.model_dump(),

@@ -55,3 +55,6 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "unavailable"]
     model_version: str | None
     database: Literal["ok", "disabled", "error"]
+    rows_written: int = Field(description="Prediction log rows written to the database since startup")
+    rows_dropped: int = Field(description="Prediction log rows lost (queue full or failed writes) since startup")
+    queue_size: int = Field(description="Prediction log rows waiting to be written")

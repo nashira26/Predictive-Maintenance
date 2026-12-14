@@ -45,6 +45,9 @@ class FakeLogger:
     def health(self):
         return self._health
 
+    def stats(self):
+        return {"rows_written": len(self.rows), "rows_dropped": 0, "queue_size": 0}
+
     def log_prediction(self, *args):
         if self.fail:
             raise RuntimeError("database down")
@@ -114,12 +117,13 @@ def test_database_failure_does_not_fail_the_request(make_client):
     from app.db import PredictionLogger
 
     # A real logger pointed at nothing: the write fails inside, the response still succeeds.
-    broken = PredictionLogger("postgresql://nobody@127.0.0.1:1/none")
+    broken = PredictionLogger("postgresql://nobody@127.0.0.1:1/none", retry_delay=0)
     broken.pool = _BrokenPool()
     client, _, _ = make_client(logger=_NoOpen(broken))
     with client:
         r = client.post("/predict", json=GOOD)
     assert r.status_code == 200
+    assert broken.stats() == {"rows_written": 0, "rows_dropped": 1, "queue_size": 0}
 
 
 class _BrokenPool:
@@ -131,19 +135,22 @@ class _BrokenPool:
 
 
 class _NoOpen:
-    """Wraps a real PredictionLogger but skips opening a pool at startup."""
+    """Wraps a real PredictionLogger but skips opening a pool at startup (the writer still runs)."""
 
     def __init__(self, inner):
         self.inner = inner
 
     def open(self):
-        pass
+        self.inner.start()
 
     def close(self):
-        pass
+        self.inner.close()
 
     def health(self):
         return self.inner.health()
+
+    def stats(self):
+        return self.inner.stats()
 
     def log_prediction(self, *args):
         return self.inner.log_prediction(*args)
@@ -187,7 +194,14 @@ def test_health_ok(make_client):
     with client:
         r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "model_version": "test-v1", "database": "ok"}
+    assert r.json() == {
+        "status": "ok",
+        "model_version": "test-v1",
+        "database": "ok",
+        "rows_written": 0,
+        "rows_dropped": 0,
+        "queue_size": 0,
+    }
 
 
 def test_health_without_model_is_503(monkeypatch):
