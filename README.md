@@ -140,23 +140,25 @@ The live service runs on Render's free tier, built from the repo's `Dockerfile`.
 
 Live service: https://predictive-maintenance-xyr4.onrender.com ([`/docs`](https://predictive-maintenance-xyr4.onrender.com/docs) · [`/health`](https://predictive-maintenance-xyr4.onrender.com/health))
 
-Measured on 2026-12-14 with `python scripts/load_test.py --url https://predictive-maintenance-xyr4.onrender.com --requests 500` (5 concurrent, about 5% deliberately invalid):
+Measured on 2026-12-14 (load test started 15:17:53 UTC, after the logging fix) with `python scripts/load_test.py --url https://predictive-maintenance-xyr4.onrender.com --requests 500` (5 concurrent, about 5% deliberately invalid):
 
 | Measure | Value |
 | --- | --- |
 | Requests | 500 |
 | Errors | 0 (0.00%) |
 | Invalid inputs rejected with 422 | 21 |
-| Request latency p50 | 496 ms |
-| Request latency p95 | 704 ms |
-| Request latency max | 1192 ms |
+| Request latency p50 | 405 ms |
+| Request latency p95 | 601 ms |
+| Request latency max | 1104 ms |
+| Model-only latency p50 / p95 (prediction log, 480 rows) | 106.77 ms / 298.89 ms |
+| Prediction log rows written / dropped | 480 / 0 |
 | Cold start (first `GET /health` after 20+ min idle) | 47.5 s |
 
-These are measured from a laptop in Toronto, so they include the network round trip, on Render's free tier (a small CPU share). The free tier sleeps after 15 minutes idle, so the first request after that takes about 45-50 s.
+Request latency is measured from a laptop in Toronto, so it includes the network round trip, on Render's free tier (a small CPU share). Model-only latency is the time inside the service, from `sql/monitoring.sql` query 2 restricted to this run. The free tier sleeps after 15 minutes idle, so the first request after that takes about 45-50 s. The 480 logged rows are the 479 successful timed requests plus the script's one warm-up prediction.
 
-Model-only latency (from the prediction log, `sql/monitoring.sql` query 2): **TODO: add p50 / p95 ms.**
+**Logging fix, before / after** (same test): before, 411 rows reached Neon for 479 successful predictions (about 14% lost, `couldn't get a connection after 2.00 sec` in the Render logs); after batching the writes, 480 of 480 predictions were logged and `rows_dropped` is 0. See [Design decisions](#design-decisions).
 
-Screenshots: monitoring queries in [`reports/monitoring.png`](reports/monitoring.png), Render metrics in [`reports/render_metrics.png`](reports/render_metrics.png). Full output: [`reports/deployed_render.md`](reports/deployed_render.md).
+Screenshots: the model-only latency query in Neon, [`reports/monitoring.png`](reports/monitoring.png); Render's network metrics (outbound bandwidth), [`reports/render_metrics.png`](reports/render_metrics.png). Both runs in full: [`reports/deployed_render.md`](reports/deployed_render.md).
 
 ## Deploy to Google Cloud Run (planned second deployment)
 
@@ -222,7 +224,7 @@ Then run `sql/monitoring.sql` against the database, and check Cloud Run's Metric
 
 **LightGBM fixed with `--model`.** LightGBM and XGBoost tie in cross-validation (0.862 vs 0.865 PR-AUC, within one standard deviation), and the automatic pick flipped between Windows and Linux runs. The model is therefore fixed with `--model lightgbm` so training is reproducible; this was decided from the CV results alone, without looking at test results. The cost is that the choice is a convention, not evidence that LightGBM is better.
 
-**Prediction logging off the request path, in batches.** The first version wrote each prediction with its own `INSERT` in a background task, from a pool of 4 connections with a 2 s wait. In the Render load test 479 predictions succeeded but only 411 rows reached Neon: 68 rows (about 14%) were lost, and the Render logs showed `prediction log write failed: couldn't get a connection after 2.00 sec`. Now a request only queues its row, and one writer thread inserts batches of up to 100 rows (or every 1 s) in a single transaction, so it needs one connection instead of one per prediction. The trade-off is that rows are still lost if the queue fills (10,000 rows), a batch fails twice, or the instance is killed before the queue is flushed; these losses are counted in `rows_dropped` on `GET /health` rather than hidden, and the client is not told.
+**Prediction logging off the request path, in batches.** The first version wrote each prediction with its own `INSERT` in a background task, from a pool of 4 connections with a 2 s wait. In the Render load test 479 predictions succeeded but only 411 rows reached Neon (about 14% lost), and the Render logs showed `prediction log write failed: couldn't get a connection after 2.00 sec`. Now a request only queues its row, and one writer thread inserts batches of up to 100 rows (or every 1 s) in a single transaction, so it needs one connection instead of one per prediction. After the change the same test logged 480 of 480 predictions (479 timed plus one warm-up) with 0 dropped. The trade-off is that rows are still lost if the queue fills (10,000 rows), a batch fails twice, or the instance is killed before the queue is flushed; these losses are counted in `rows_dropped` on `GET /health` rather than hidden, and the client is not told.
 
 **Render free tier.** It was chosen because it needs no payment card. The cost is cold starts (about 47 s after 15 minutes idle) and a small CPU share, which shows in the deployed latency.
 
