@@ -4,14 +4,14 @@ Data: 10,000 rows, 339 failures (3.39%). Test set: 2,000 rows held out (stratifi
 
 ## Cross-validation (5-fold, on the 80% training split)
 
-| Model | Features | PR-AUC (mean ± sd) | ROC-AUC (mean ± sd) |
+| Model | Features | PR-AUC (mean Â± sd) | ROC-AUC (mean Â± sd) |
 | --- | --- | --- | --- |
-| xgboost | engineered | 0.865 ± 0.032 | 0.978 ± 0.011 |
-| lightgbm **(selected)** | engineered | 0.862 ± 0.028 | 0.977 ± 0.011 |
-| lightgbm | raw | 0.769 ± 0.039 | 0.970 ± 0.012 |
-| xgboost | raw | 0.750 ± 0.036 | 0.971 ± 0.011 |
-| logistic_regression | engineered | 0.459 ± 0.042 | 0.923 ± 0.013 |
-| logistic_regression | raw | 0.441 ± 0.030 | 0.897 ± 0.016 |
+| xgboost | engineered | 0.865 Â± 0.032 | 0.978 Â± 0.011 |
+| lightgbm **(selected)** | engineered | 0.862 Â± 0.028 | 0.977 Â± 0.011 |
+| lightgbm | raw | 0.769 Â± 0.039 | 0.970 Â± 0.012 |
+| xgboost | raw | 0.750 Â± 0.036 | 0.971 Â± 0.011 |
+| logistic_regression | engineered | 0.459 Â± 0.042 | 0.923 Â± 0.013 |
+| logistic_regression | raw | 0.441 Â± 0.030 | 0.897 Â± 0.016 |
 
 Selection: fixed with --model/--features.
 

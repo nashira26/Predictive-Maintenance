@@ -62,7 +62,7 @@ flowchart LR
   subgraph Training [Training, offline]
     D[(ai4i2020.csv)] --> V[Validate schema and ranges]
     V --> CV[5-fold CV: 3 models x 2 feature sets]
-    CV --> T[Pick best by PR-AUC, choose threshold]
+    CV --> T[Compare models by CV PR-AUC, choose threshold]
     T --> E[Evaluate once on held-out 20%]
     E --> M[models/model.joblib + metadata.json]
     CV -.-> ML[(MLflow)]
@@ -83,7 +83,7 @@ flowchart LR
 **Training** (`pm/`)
 - `data.py` loads the CSV and validates it: required columns, no missing values, known product types, physically plausible ranges, 0/1 labels, process temperature not below air temperature. It reports (but keeps) rows where the label disagrees with the failure-mode flags, a known quirk of the published data.
 - `features.py` adds three physics-based features from the readings only: temperature difference, mechanical power (torque x angular speed) and tool strain (tool wear x torque).
-- `train.py` holds out 20% as a test set (stratified), then compares logistic regression, XGBoost and LightGBM on raw and engineered features with stratified 5-fold cross-validation. Class imbalance is handled with class weights. The best combination by mean PR-AUC is refitted and evaluated once on the test set. Every run is tracked in MLflow; SHAP explains the final model.
+- `train.py` holds out 20% as a test set (stratified), then compares logistic regression, XGBoost and LightGBM on raw and engineered features with stratified 5-fold cross-validation. Class imbalance is handled with class weights. The combination with the best mean CV PR-AUC is used unless `--model` (with `--features`, default engineered) names one; it is refitted and evaluated once on the test set. The deployed model was fixed with `--model lightgbm` because LightGBM and XGBoost tied in CV (see [Design decisions](#design-decisions)). Every run is tracked in MLflow; SHAP explains the final model.
 
 **Serving** (`app/`)
 - `POST /predict`: Pydantic validation (product type, ranges, process temperature not below air temperature, no unknown fields); returns the failure probability, the decision at the saved threshold, the model version and any inputs outside the training range.
@@ -124,7 +124,7 @@ python scripts/load_test.py --url http://localhost:8080 --requests 200
 pytest -q
 ```
 
-Tests use a small generated frame with the AI4I columns (`tests/conftest.py`), so they don't need the real data. They cover data validation, leakage, features, threshold choice, an end-to-end training run, the API with a fake model and fake logger (validation errors, logging, a failing database, health), and a real model through the API. With `TEST_DATABASE_URL` set, one more test writes to a real Postgres; CI runs it against a Postgres service container.
+Tests use a small generated frame with the AI4I columns (`tests/conftest.py`), so they don't need the real data. The 36 tests cover data validation, leakage, features, threshold choice, an end-to-end training run, the API with a fake model and fake logger (validation errors, logging, a failing database, health), a real model through the API, and the batched prediction-log writer with a fake connection pool (rows written in batches of at most 100, a full queue counted as dropped, a database error counted without raising, the queue flushed on shutdown). With `TEST_DATABASE_URL` set, two tests write to a real Postgres; CI runs them against a Postgres service container.
 
 CI (`.github/workflows/ci.yml`) runs the tests on every push, then builds the Docker image and smoke-tests `/health` and `/predict` in the running container.
 
@@ -144,7 +144,7 @@ Same load test on both, 2026-12-14, from a laptop in Toronto (`scripts/load_test
 | Errors | 0 of 500 | 0 of 500 |
 | Rows logged / dropped | 480 / 0 | 480 / 0 |
 
-Model-only latency excludes the network and is about 7 times lower on Cloud Run, which points to CPU: Render's free tier gives a small CPU share, while the Cloud Run service has a full vCPU. The rest of the end-to-end gap is network distance: Cloud Run runs in Toronto, close to the test laptop, and the Render service is farther away. In each run the 480 logged rows are the 479 successful timed requests plus the script's one warm-up prediction; since both services share one table, runs are separated by time window.
+Model-only latency excludes the network and is about 7 times lower on Cloud Run, which points to CPU: Render's free tier gives a small CPU share, while the Cloud Run service has a full vCPU. In each run the 480 logged rows are the 479 successful timed requests plus the script's one warm-up prediction; since both services share one table, runs are separated by time window.
 
 Full results: [`reports/deployed_render.md`](reports/deployed_render.md) · [`reports/deployed_cloudrun.md`](reports/deployed_cloudrun.md)
 
@@ -177,7 +177,7 @@ Request latency is measured from a laptop in Toronto, so it includes the network
 
 **Logging fix, before / after** (same test): before, 411 rows reached Neon for 479 successful predictions (about 14% lost, `couldn't get a connection after 2.00 sec` in the Render logs); after batching the writes, 480 of 480 predictions were logged and `rows_dropped` is 0. See [Design decisions](#design-decisions).
 
-Screenshots: the model-only latency query in Neon, [`reports/monitoring.png`](reports/monitoring.png); Render's network metrics (outbound bandwidth), [`reports/render_metrics.png`](reports/render_metrics.png). Both runs in full: [`reports/deployed_render.md`](reports/deployed_render.md).
+Screenshot: the model-only latency query in Neon, [`reports/monitoring.png`](reports/monitoring.png). Both runs in full: [`reports/deployed_render.md`](reports/deployed_render.md).
 
 ## Deploy to Google Cloud Run
 

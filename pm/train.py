@@ -169,7 +169,7 @@ def write_results(path: Path, cv_rows, best, test, baseline, threshold, importan
     ]
     lines += [f"| {n} | {v:.3f} |" for n, v in importance[:10]]
     lines.append("")
-    path.write_text("\n".join(lines))
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def main(argv=None) -> dict:
@@ -300,7 +300,7 @@ def main(argv=None) -> dict:
     models_dir = Path(args.models_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, models_dir / "model.joblib")
-    (models_dir / "metadata.json").write_text(json.dumps(meta, indent=2))
+    (models_dir / "metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     write_results(reports / "results.md", cv_rows, best, test, baseline, threshold, importance, meta)
     log.info("saved %s (test PR-AUC %.3f, recall %.3f, precision %.3f)", version, test["pr_auc"], test["recall"], test["precision"])
 

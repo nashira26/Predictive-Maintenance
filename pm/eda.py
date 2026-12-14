@@ -71,7 +71,7 @@ def main() -> None:
     df, report = load(args.data)
     text = summarise(df, report)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(text)
+    Path(args.out).write_text(text, encoding="utf-8")
     print(text)
 
 
