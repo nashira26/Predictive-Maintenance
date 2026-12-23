@@ -9,7 +9,7 @@ It is a learning project on AI4I 2020, a public synthetic benchmark, not a produ
 Live API (interactive docs at `/docs`):
 
 - **Google Cloud Run** (Toronto): https://pm-api-285367623589.northamerica-northeast2.run.app/docs
-- **Render** (free tier; after 15 minutes idle the first request takes about 45-50 s): https://predictive-maintenance-xyr4.onrender.com/docs
+<!-- - **Render** (free tier; after 15 minutes idle the first request takes about 45-50 s): https://predictive-maintenance-xyr4.onrender.com/docs -->
 
 Try a prediction:
 
@@ -66,4 +66,4 @@ With a local Postgres log: `docker compose up --build`. To retrain: `python -m p
 
 ## Documentation
 
-- [Design and internals](docs/DESIGN.md): architecture, training pipeline and decisions, full results, configuration, testing, deployment on Render and Cloud Run, limitations, project structure
+- [Design and internals](DESIGN.md): architecture, training pipeline and decisions, full results, configuration, testing, deployment on Render and Cloud Run, limitations, project structure
